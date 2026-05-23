@@ -26,6 +26,7 @@ export class TapWriterOrdTapMirror {
     pollMs = 5000,
     swarm = true,
     verifyTipState = false,
+    verifyRollingState = false,
     emptyCatchupLimit = 1000,
     expectedNetwork = null,
     bootstrap = DEFAULT_BOOTSTRAP,
@@ -42,6 +43,7 @@ export class TapWriterOrdTapMirror {
     this.pollMs = pollMs;
     this.swarmEnabled = swarm;
     this.verifyTipState = verifyTipState;
+    this.verifyRollingState = verifyRollingState;
     this.emptyCatchupLimit = emptyCatchupLimit;
     this.expectedNetwork = expectedNetwork;
     this.bootstrap = bootstrap;
@@ -142,6 +144,7 @@ export class TapWriterOrdTapMirror {
       throw new Error('invalid source state digest');
     }
     const snapshotHasher = createHash('sha256');
+    let rollingState = emptyRollingState();
     let snapshotRows = 0;
 
     try {
@@ -174,6 +177,7 @@ export class TapWriterOrdTapMirror {
         for (const row of page.rows) {
           validateSnapshotRow(row);
           digestPair(snapshotHasher, row.key, row.value);
+          rollingState = rollingApply(rollingState, row.key, null, row.value);
           snapshotRows += 1;
           await batch.put(row.key, row.value);
         }
@@ -210,6 +214,9 @@ export class TapWriterOrdTapMirror {
     await this.bee.put('block', String(watermark));
     await this.bee.put('mirror/source-digest', sourceDigest);
     await this.bee.put('mirror/source-row-count', String(sourceRowCount));
+    await this.bee.put('mirror/rolling-state-digest', rollingState.digest);
+    await this.bee.put('mirror/rolling-state-row-count', String(rollingState.rowCount));
+    await this.bee.put('mirror/rolling-state-block', String(watermark));
     await this.bee.put('mirror/last-public-block', String(watermark));
     await this.bee.put('mirror/last-delta-block', String(watermark + 1));
     await this.bee.put('mirror/last-delta-sequence', '0');
@@ -371,6 +378,52 @@ export class TapWriterOrdTapMirror {
   async verifyRetentionCursor() {
     if (typeof this.client.retention !== 'function') return null;
     const status = await this.client.retention();
+    const currentBlock = await this.currentBlock();
+    const hasMirrorState = currentBlock !== null || this.lastDeltaBlock > 0 || this.lastDeltaSequence > 0;
+    if (hasMirrorState) {
+      const exportEnabledFrom = numberOrNull(status.export_enabled_from_height);
+      const exportCoverageTip = numberOrNull(status.export_coverage_tip);
+      if (exportEnabledFrom === null || exportCoverageTip === null) {
+        throw new Error(
+          'ord-tap export coverage metadata missing; use a fresh storage path after enabling export'
+        );
+      }
+      if (this.lastDeltaBlock < exportEnabledFrom) {
+        throw new Error(
+          `ord-tap export delta coverage starts at block ${exportEnabledFrom}; mirror cursor ${this.lastDeltaBlock} is stale; use a fresh storage path`
+        );
+      }
+      const watermark = numberOrNull(status.watermark);
+      if (watermark !== null && exportCoverageTip < watermark) {
+        throw new Error(
+          `ord-tap export coverage is behind indexed tip: coverage ${exportCoverageTip}, watermark ${watermark}`
+        );
+      }
+      if (this.verifyRollingState) {
+        const rollingEnabledFrom = numberOrNull(status.rolling_enabled_from_height);
+        const rollingStateTip = numberOrNull(status.rolling_state_tip);
+        if (
+          rollingEnabledFrom === null ||
+          rollingStateTip === null ||
+          typeof status.rolling_state_digest !== 'string' ||
+          numberOrNull(status.rolling_state_row_count) === null
+        ) {
+          throw new Error(
+            'ord-tap export rolling state metadata missing; use a fresh storage path after enabling rolling export'
+          );
+        }
+        if (this.lastDeltaBlock < rollingEnabledFrom) {
+          throw new Error(
+            `ord-tap rolling export coverage starts at block ${rollingEnabledFrom}; mirror cursor ${this.lastDeltaBlock} is stale; use a fresh storage path`
+          );
+        }
+        if (watermark !== null && rollingStateTip < watermark) {
+          throw new Error(
+            `ord-tap rolling export coverage is behind indexed tip: rolling ${rollingStateTip}, watermark ${watermark}`
+          );
+        }
+      }
+    }
     if (
       status.earliest_retained_block !== null &&
       status.earliest_retained_block !== undefined &&
@@ -450,6 +503,7 @@ export class TapWriterOrdTapMirror {
     if (await this.handleParentBlockHash(digest, rowBlock)) {
       return false;
     }
+    const rollingState = await this.verifyRollingBlockState(rowBlock, digest, []);
 
     const batch = this.bee.batch();
     if (await this.bee.get(`s/${rowBlock}`) === null) {
@@ -462,6 +516,11 @@ export class TapWriterOrdTapMirror {
       await batch.put(`mirror/block-hash/${rowBlock - 1}`, digest.parent_block_hash);
     }
     await batch.put('block', String(rowBlock));
+    if (rollingState) {
+      await batch.put('mirror/rolling-state-digest', rollingState.digest);
+      await batch.put('mirror/rolling-state-row-count', String(rollingState.rowCount));
+      await batch.put('mirror/rolling-state-block', String(rowBlock));
+    }
     await batch.put('mirror/last-public-block', String(rowBlock));
     await batch.put('mirror/last-delta-block', String(rowBlock + 1));
     await batch.put('mirror/last-delta-sequence', '0');
@@ -483,6 +542,7 @@ export class TapWriterOrdTapMirror {
     if (await this.handleParentBlockHash(digest, rowBlock)) {
       return false;
     }
+    const rollingState = await this.verifyRollingBlockState(rowBlock, digest, rows);
 
     const batch = this.bee.batch();
     if (await this.bee.get(`s/${rowBlock}`) === null) {
@@ -506,6 +566,11 @@ export class TapWriterOrdTapMirror {
     }
 
     await batch.put('block', String(rowBlock));
+    if (rollingState) {
+      await batch.put('mirror/rolling-state-digest', rollingState.digest);
+      await batch.put('mirror/rolling-state-row-count', String(rollingState.rowCount));
+      await batch.put('mirror/rolling-state-block', String(rowBlock));
+    }
     await batch.put('mirror/last-public-block', String(rowBlock));
     await batch.put('mirror/last-delta-block', String(rowBlock + 1));
     await batch.put('mirror/last-delta-sequence', '0');
@@ -513,6 +578,48 @@ export class TapWriterOrdTapMirror {
     this.lastDeltaBlock = rowBlock + 1;
     this.lastDeltaSequence = 0;
     return true;
+  }
+
+  async verifyRollingBlockState(rowBlock, digest, rows) {
+    if (!this.verifyRollingState) return null;
+    const expectedDigest = digest.rolling_state_digest;
+    const expectedRowCount = numberOrNull(digest.rolling_state_row_count);
+    if (typeof expectedDigest !== 'string' || expectedRowCount === null) {
+      throw new Error(`rolling state digest missing for block ${rowBlock}`);
+    }
+
+    let state = await this.readRollingState();
+    const overlay = new Map();
+
+    for (const row of rows) {
+      const oldValue = overlay.has(row.key)
+        ? overlay.get(row.key)
+        : (await this.bee.get(row.key))?.value ?? null;
+      const newValue = row.op === 'put' ? row.value ?? '' : null;
+      state = rollingApply(state, row.key, oldValue, newValue);
+      overlay.set(row.key, newValue);
+    }
+
+    if (state.digest !== expectedDigest || state.rowCount !== expectedRowCount) {
+      throw new Error(`rolling state digest mismatch for block ${rowBlock}`);
+    }
+    return state;
+  }
+
+  async readRollingState() {
+    const digest = await this.bee.get('mirror/rolling-state-digest');
+    const rowCount = await this.bee.get('mirror/rolling-state-row-count');
+    if (!digest || !rowCount) {
+      throw new Error('local rolling state missing; use a fresh storage path or run without TAP_WRITER_ORDTAP_VERIFY_ROLLING_STATE');
+    }
+    const parsedRowCount = numberOrNull(rowCount.value);
+    if (typeof digest.value !== 'string' || !/^[0-9a-f]{64}$/.test(digest.value) || parsedRowCount === null) {
+      throw new Error('invalid local rolling state');
+    }
+    return {
+      digest: digest.value,
+      rowCount: parsedRowCount
+    };
   }
 
   async handleBlockHash(row) {
@@ -705,6 +812,45 @@ function digestPair(hasher, key, value) {
   length.writeBigUInt64BE(BigInt(valueBytes.length));
   hasher.update(length);
   hasher.update(valueBytes);
+}
+
+function rollingContribution(key, value) {
+  const hasher = createHash('sha256');
+  digestPair(hasher, key, value);
+  return BigInt(`0x${hasher.digest('hex')}`);
+}
+
+function emptyRollingState() {
+  return {
+    digest: '0'.repeat(64),
+    rowCount: 0
+  };
+}
+
+function rollingApply(state, key, oldValue, newValue) {
+  const modulo = 1n << 256n;
+  let value = BigInt(`0x${state.digest}`);
+  let rowCount = state.rowCount;
+
+  if (oldValue !== null && oldValue !== undefined) {
+    value = (value - rollingContribution(key, oldValue)) % modulo;
+    if (value < 0n) value += modulo;
+    rowCount -= 1;
+  }
+
+  if (newValue !== null && newValue !== undefined) {
+    value = (value + rollingContribution(key, newValue)) % modulo;
+    rowCount += 1;
+  }
+
+  if (rowCount < 0) {
+    throw new Error('rolling state row count underflow');
+  }
+
+  return {
+    digest: value.toString(16).padStart(64, '0'),
+    rowCount
+  };
 }
 
 function isMirrorOnlyKey(key) {

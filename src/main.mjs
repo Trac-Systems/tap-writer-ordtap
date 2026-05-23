@@ -33,6 +33,7 @@ const mirror = new TapWriterOrdTapMirror({
   pollMs: envInt('TAP_WRITER_ORDTAP_POLL_MS', 5_000),
   swarm: process.env.TAP_WRITER_ORDTAP_DISABLE_SWARM !== '1',
   verifyTipState: process.env.TAP_WRITER_ORDTAP_VERIFY_TIP_STATE === '1',
+  verifyRollingState: process.env.TAP_WRITER_ORDTAP_VERIFY_ROLLING_STATE === '1',
   expectedNetwork: process.env.TAP_WRITER_ORDTAP_NETWORK || null
 });
 

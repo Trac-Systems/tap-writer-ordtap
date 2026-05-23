@@ -12,6 +12,53 @@ npm install
 
 All Holepunch-related package versions are exact-pinned in `package.json`.
 
+## Minimal Drop-In Run
+
+Yes, `ord-tap` can index normally with writer export disabled and you can enable
+writer export later. Start `tap-writer-ordtap` with a new storage directory the
+first time it connects. It copies a full snapshot from the current `ord-tap`
+tip, catches up any blocks mined during the copy, and then keeps following
+automatically. No second mode switch is required.
+
+Do not reuse an old `tap-writer-ordtap` storage directory if `ord-tap` advanced
+while writer export was disabled. Export deltas are only recorded while export
+is enabled, so a mirror that already has old state cannot safely fill that gap.
+Use a fresh storage path and let it snapshot again. The mirror checks the
+export coverage metadata returned by `ord-tap` and refuses to follow stale
+delta cursors instead of advancing over an unsafe gap.
+
+Minimal local socket setup:
+
+```sh
+# ord-tap
+EXPORT_SOCKET="/tmp/ord-tap-export-mainnet.sock"
+EXPORT_TOKEN="$(openssl rand -hex 32)"
+ORD_TAP_WRITER_EXPORT=1 \
+ORD_TAP_WRITER_EXPORT_CONSUMER_ID="mirror-mainnet-1" \
+ORD_TAP_WRITER_EXPORT_TOKEN="$EXPORT_TOKEN" \
+ORD_TAP_WRITER_EXPORT_ENDPOINT="unix://$EXPORT_SOCKET" \
+ord --index /path/to/index.redb server --http --http-port 5555
+```
+
+```sh
+# tap-writer-ordtap
+ORD_TAP_EXPORT_URL="unix:///tmp/ord-tap-export-mainnet.sock" \
+ORD_TAP_EXPORT_CONSUMER_ID="mirror-mainnet-1" \
+ORD_TAP_EXPORT_TOKEN="$EXPORT_TOKEN" \
+TAP_WRITER_ORDTAP_NETWORK="mainnet" \
+TAP_WRITER_ORDTAP_STORAGE="/path/to/tap-writer-ordtap-storage" \
+npm start
+```
+
+Required variables are only:
+
+- `ord-tap`: `ORD_TAP_WRITER_EXPORT=1`, `ORD_TAP_WRITER_EXPORT_CONSUMER_ID`, `ORD_TAP_WRITER_EXPORT_TOKEN`, and normally `ORD_TAP_WRITER_EXPORT_ENDPOINT`.
+- `tap-writer-ordtap`: `ORD_TAP_EXPORT_URL`, `ORD_TAP_EXPORT_CONSUMER_ID`, `ORD_TAP_EXPORT_TOKEN`, and `TAP_WRITER_ORDTAP_STORAGE`.
+
+`TAP_WRITER_ORDTAP_NETWORK` is strongly recommended so the mirror refuses to
+start against the wrong chain. The other flags below are tuning/debug options,
+not required for a normal drop-in mirror.
+
 ## ord-tap Requirements
 
 The export API is disabled by default. Enable it only for a local trusted
@@ -60,11 +107,24 @@ Useful flags:
 - `TAP_WRITER_ORDTAP_DELTA_LIMIT_BYTES=33554432` controls delta page byte size.
 - `TAP_WRITER_ORDTAP_EMPTY_CATCHUP_LIMIT=1000` limits how many zero-delta blocks are advanced in one poll.
 - `TAP_WRITER_ORDTAP_VERIFY_TIP_STATE=1` enables full Hyperbee-vs-ord-tap state digest checks when the mirror reaches the source watermark. This is intentionally optional because it scans the mirrored keyspace.
+- `TAP_WRITER_ORDTAP_VERIFY_ROLLING_STATE=1` verifies the source rolling state digest after every followed block before publishing it. This is linear in the block delta rows plus current-value reads for changed keys. It requires `ORD_TAP_WRITER_EXPORT_ROLLING_STATE=1` on the source and a mirror snapshot that has rolling metadata.
 - `TAP_WRITER_ORDTAP_NETWORK=mainnet|testnet|signet|regtest` rejects startup if the export reports a different network.
+
+Optional rolling verification uses both sides:
+
+```sh
+# ord-tap
+ORD_TAP_WRITER_EXPORT_ROLLING_STATE=1
+
+# tap-writer-ordtap
+TAP_WRITER_ORDTAP_VERIFY_ROLLING_STATE=1
+```
 
 On restart, the mirror resumes from its persisted `mirror/last-delta-*` cursor.
 If that cursor does not exist, it falls back to the local `block` marker instead
 of recopying the full snapshot.
+If the source export reports that its delta coverage starts after the persisted
+cursor, startup/follow fails hard and the operator must use a fresh storage path.
 
 ## Safety Checks
 
@@ -77,6 +137,9 @@ The mirror fails closed before publishing rows when:
 - the exported block delta digest does not match the local rows;
 - a skipped block is reported as having deltas that were not delivered;
 - a non-reorg block gap would skip history.
+- the persisted delta cursor is older than the source export coverage start.
+- the source export coverage tip is behind the indexed source watermark.
+- optional rolling-state verification is enabled and the per-block full-state digest does not match before publication.
 - optional tip-state verification is enabled and the full mirrored keyspace digest does not match `ord-tap`.
 
 Blocks without TAP deltas are advanced by verifying the source block digest has

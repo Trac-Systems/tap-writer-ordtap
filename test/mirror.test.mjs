@@ -31,7 +31,7 @@ test('snapshot writes rows and block marker without swarm', async () => {
   ];
   const client = {
     async hello() {
-      return { watermark: 123 };
+      return retentionStatus({ watermark: 123 });
     },
     async stateDigest() {
       return { source_height: 124, ...stateDigest(rows) };
@@ -62,6 +62,8 @@ test('snapshot writes rows and block marker without swarm', async () => {
   assert.equal((await mirror.bee.get('d/tap')).value, '{"tick":"tap"}');
   assert.equal((await mirror.bee.get('block')).value, '123');
   assert.equal((await mirror.bee.get('mirror/last-public-block')).value, '123');
+  assert.equal((await mirror.bee.get('mirror/rolling-state-row-count')).value, '2');
+  assert.equal((await mirror.bee.get('mirror/rolling-state-block')).value, '123');
   assert.equal((await mirror.bee.get('mirror/last-delta-block')).value, '124');
   assert.equal((await mirror.bee.get('mirror/last-delta-sequence')).value, '0');
 
@@ -299,7 +301,7 @@ test('diagnostics reports source height, mirror height, feed key, peers, and reo
         };
       },
       async retention() {
-        return { watermark: 130 };
+        return retentionStatus({ watermark: 130 });
       },
       async stateDigest() {
         return { source_height: 124, ...source };
@@ -402,7 +404,7 @@ test('delta follow advances zero-delta blocks using block digests', async () => 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
   const client = {
     async retention() {
-      return { watermark: 126, earliest_retained_block: 124 };
+      return retentionStatus({ watermark: 126, earliest_retained_block: 124 });
     },
     async deltas() {
       return { rows: [], next: null };
@@ -636,6 +638,117 @@ test('delta follow rejects block digest mismatches before publishing', async () 
   await fs.rm(dir, { recursive: true, force: true });
 });
 
+test('delta follow verifies rolling state before publishing when enabled', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  const rows = [
+    delta({ height: 124, sequence: 0, op: 'put', key: 'a', value: '2', block_hash: 'hash-124' }),
+    delta({ height: 124, sequence: 1, op: 'del', key: 'b', block_hash: 'hash-124' })
+  ];
+  const before = rollingState([{ key: 'a', value: '1' }, { key: 'b', value: 'gone' }]);
+  const after = rollingState([{ key: 'a', value: '2' }]);
+  const client = {
+    async deltas() {
+      return { rows, next: [124, 2] };
+    },
+    async blockDigest() {
+      return blockDigest(124, rows, 'hash-124', null, after);
+    }
+  };
+
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    verifyRollingState: true,
+    swarm: false,
+    logger: { log() {} }
+  });
+
+  await mirror.open();
+  await seedCurrentBlock(mirror, 123);
+  await mirror.bee.put('a', '1');
+  await mirror.bee.put('b', 'gone');
+  await seedRollingState(mirror, 123, before);
+  await mirror.followOnce();
+
+  assert.equal((await mirror.bee.get('a')).value, '2');
+  assert.equal(await mirror.bee.get('b'), null);
+  assert.equal((await mirror.bee.get('mirror/rolling-state-digest')).value, after.digest);
+  assert.equal((await mirror.bee.get('mirror/rolling-state-row-count')).value, '1');
+  assert.equal((await mirror.bee.get('mirror/rolling-state-block')).value, '124');
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('delta follow rejects rolling state mismatches before publishing', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  const rows = [
+    delta({ height: 124, sequence: 0, op: 'put', key: 'a', value: '2', block_hash: 'hash-124' })
+  ];
+  const before = rollingState([{ key: 'a', value: '1' }]);
+  const badAfter = rollingState([{ key: 'a', value: 'bad' }]);
+  const client = {
+    async deltas() {
+      return { rows, next: [124, 1] };
+    },
+    async blockDigest() {
+      return blockDigest(124, rows, 'hash-124', null, badAfter);
+    }
+  };
+
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    verifyRollingState: true,
+    swarm: false,
+    logger: { log() {} }
+  });
+
+  await mirror.open();
+  await seedCurrentBlock(mirror, 123);
+  await mirror.bee.put('a', '1');
+  await seedRollingState(mirror, 123, before);
+  await assert.rejects(() => mirror.followOnce(), /rolling state digest mismatch/);
+  assert.equal((await mirror.bee.get('a')).value, '1');
+  assert.equal((await mirror.bee.get('block')).value, '123');
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('delta follow rejects missing rolling state fields when enabled', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  const rows = [
+    delta({ height: 124, sequence: 0, op: 'put', key: 'a', value: '2', block_hash: 'hash-124' })
+  ];
+  const before = rollingState([{ key: 'a', value: '1' }]);
+  const client = {
+    async deltas() {
+      return { rows, next: [124, 1] };
+    },
+    async blockDigest() {
+      return blockDigest(124, rows, 'hash-124');
+    }
+  };
+
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    verifyRollingState: true,
+    swarm: false,
+    logger: { log() {} }
+  });
+
+  await mirror.open();
+  await seedCurrentBlock(mirror, 123);
+  await mirror.bee.put('a', '1');
+  await seedRollingState(mirror, 123, before);
+  await assert.rejects(() => mirror.followOnce(), /rolling state digest missing for block 124/);
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
 test('delta follow verifies full state digest at tip when enabled', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
   const rows = [
@@ -645,7 +758,7 @@ test('delta follow verifies full state digest at tip when enabled', async () => 
   let checkedState = false;
   const client = {
     async retention() {
-      return { watermark: 124, earliest_retained_block: 0 };
+      return retentionStatus({ watermark: 124, earliest_retained_block: 0 });
     },
     async deltas() {
       return { rows, next: [124, 1] };
@@ -683,7 +796,7 @@ test('delta follow rejects full state digest mismatch at tip when enabled', asyn
   ];
   const client = {
     async retention() {
-      return { watermark: 124, earliest_retained_block: 0 };
+      return retentionStatus({ watermark: 124, earliest_retained_block: 0 });
     },
     async deltas() {
       return { rows, next: [124, 1] };
@@ -856,7 +969,7 @@ test('empty block catch-up truncates before publishing when the parent block has
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
   const client = {
     async retention() {
-      return { watermark: 125, earliest_retained_block: 125 };
+      return retentionStatus({ watermark: 125, earliest_retained_block: 125 });
     },
     async deltas() {
       return { rows: [], next: null };
@@ -895,7 +1008,7 @@ test('delta follow rejects retained history gaps when skipped blocks had deltas'
   ];
   const client = {
     async retention() {
-      return { watermark: 300, earliest_retained_block: 300 };
+      return retentionStatus({ watermark: 300, earliest_retained_block: 300 });
     },
     async deltas() {
       return { rows, next: [300, 1] };
@@ -955,6 +1068,225 @@ test('delta follow rejects missing intermediate delta rows', async () => {
   await seedCurrentBlock(mirror, 123);
   await assert.rejects(() => mirror.followOnce(), /missing delta rows for block 124/);
   assert.equal(await mirror.bee.get('a'), null);
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('delta follow rejects existing mirrors before export coverage start', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  const client = {
+    async retention() {
+      return retentionStatus({
+        watermark: 250,
+        export_enabled_from_height: 240,
+        export_coverage_tip: 250
+      });
+    },
+    async deltas() {
+      return { rows: [], next: null };
+    },
+    async blockDigest({ height }) {
+      return blockDigest(height, [], `hash-${height}`);
+    }
+  };
+
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    swarm: false,
+    logger: { log() {} }
+  });
+
+  await mirror.open();
+  await seedCurrentBlock(mirror, 200);
+  await assert.rejects(
+    () => mirror.followOnce(),
+    /export delta coverage starts at block 240; mirror cursor 201 is stale/
+  );
+  assert.equal((await mirror.bee.get('block')).value, '200');
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('delta follow treats persisted delta cursor as existing mirror state', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  const client = {
+    async retention() {
+      return retentionStatus({
+        watermark: 250,
+        export_enabled_from_height: 240,
+        export_coverage_tip: 250
+      });
+    },
+    async deltas() {
+      return { rows: [], next: null };
+    },
+    async blockDigest({ height }) {
+      return blockDigest(height, [], `hash-${height}`);
+    }
+  };
+
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    swarm: false,
+    logger: { log() {} }
+  });
+
+  await mirror.open();
+  await mirror.bee.put('mirror/last-delta-block', '201');
+  await mirror.bee.put('mirror/last-delta-sequence', '0');
+  mirror.lastDeltaBlock = 201;
+  mirror.lastDeltaSequence = 0;
+  await assert.rejects(
+    () => mirror.followOnce(),
+    /export delta coverage starts at block 240; mirror cursor 201 is stale/
+  );
+  assert.equal(await mirror.bee.get('block'), null);
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('delta follow rejects missing export coverage metadata for existing mirrors', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  const client = {
+    async retention() {
+      return { watermark: 250 };
+    },
+    async deltas() {
+      return { rows: [], next: null };
+    },
+    async blockDigest({ height }) {
+      return blockDigest(height, [], `hash-${height}`);
+    }
+  };
+
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    swarm: false,
+    logger: { log() {} }
+  });
+
+  await mirror.open();
+  await seedCurrentBlock(mirror, 249);
+  await assert.rejects(
+    () => mirror.followOnce(),
+    /export coverage metadata missing/
+  );
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('delta follow rejects source coverage behind indexed tip', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  const client = {
+    async retention() {
+      return retentionStatus({
+        watermark: 250,
+        export_enabled_from_height: 200,
+        export_coverage_tip: 249
+      });
+    },
+    async deltas() {
+      return { rows: [], next: null };
+    },
+    async blockDigest({ height }) {
+      return blockDigest(height, [], `hash-${height}`);
+    }
+  };
+
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    swarm: false,
+    logger: { log() {} }
+  });
+
+  await mirror.open();
+  await seedCurrentBlock(mirror, 249);
+  await assert.rejects(
+    () => mirror.followOnce(),
+    /export coverage is behind indexed tip: coverage 249, watermark 250/
+  );
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('delta follow rejects missing rolling metadata when rolling verification is enabled', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  const client = {
+    async retention() {
+      return retentionStatus({
+        watermark: 250,
+        earliest_retained_block: 200,
+        export_enabled_from_height: 200,
+        export_coverage_tip: 250
+      });
+    },
+    async deltas() {
+      return { rows: [], next: null };
+    }
+  };
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    verifyRollingState: true,
+    swarm: false,
+    logger: { log() {} }
+  });
+
+  await mirror.open();
+  await seedCurrentBlock(mirror, 249);
+  await assert.rejects(
+    () => mirror.followOnce(),
+    /rolling state metadata missing/
+  );
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('delta follow rejects existing rolling mirrors before rolling coverage start', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  const state = rollingState([{ key: 'a', value: '1' }]);
+  const client = {
+    async retention() {
+      return retentionStatus({
+        watermark: 250,
+        earliest_retained_block: 200,
+        export_enabled_from_height: 200,
+        export_coverage_tip: 250,
+        rolling_enabled_from_height: 240,
+        rolling_state_tip: 250,
+        rolling_state_row_count: state.rowCount,
+        rolling_state_digest: state.digest
+      });
+    },
+    async deltas() {
+      return { rows: [], next: null };
+    }
+  };
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    verifyRollingState: true,
+    swarm: false,
+    logger: { log() {} }
+  });
+
+  await mirror.open();
+  await seedCurrentBlock(mirror, 229);
+  await seedRollingState(mirror, 229, state);
+  await assert.rejects(
+    () => mirror.followOnce(),
+    /rolling export coverage starts at block 240; mirror cursor 230 is stale/
+  );
 
   await mirror.close();
   await fs.rm(dir, { recursive: true, force: true });
@@ -1051,6 +1383,12 @@ async function seedCurrentBlock(mirror, height) {
   mirror.lastDeltaSequence = 0;
 }
 
+async function seedRollingState(mirror, height, state) {
+  await mirror.bee.put('mirror/rolling-state-digest', state.digest);
+  await mirror.bee.put('mirror/rolling-state-row-count', String(state.rowCount));
+  await mirror.bee.put('mirror/rolling-state-block', String(height));
+}
+
 function stateDigest(rows) {
   const digest = snapshotDigest(rows);
   return {
@@ -1059,19 +1397,54 @@ function stateDigest(rows) {
   };
 }
 
-function blockDigest(height, rows, blockHash, parentBlockHash = null) {
+function retentionStatus({
+  watermark,
+  earliest_retained_block = null,
+  latest_retained_block = watermark,
+  latest_sequence = null,
+  delta_rows = 0,
+  delta_bytes = 0,
+  export_enabled_from_height = 0,
+  export_coverage_tip = watermark,
+  rolling_enabled_from_height = null,
+  rolling_state_tip = null,
+  rolling_state_row_count = null,
+  rolling_state_digest = null
+} = {}) {
+  return {
+    watermark,
+    earliest_retained_block,
+    latest_retained_block,
+    latest_sequence,
+    delta_rows,
+    delta_bytes,
+    export_enabled_from_height,
+    export_coverage_tip,
+    rolling_enabled_from_height,
+    rolling_state_tip,
+    rolling_state_row_count,
+    rolling_state_digest
+  };
+}
+
+function blockDigest(height, rows, blockHash, parentBlockHash = null, rolling = null) {
   const hasher = createHash('sha256');
   for (const row of rows) {
     hasher.update(row.row_hash);
     hasher.update('\n');
   }
-  return {
+  const digest = {
     height,
     block_hash: blockHash,
     parent_block_hash: parentBlockHash,
     delta_rows: rows.length,
     delta_digest: hasher.digest('hex')
   };
+  if (rolling) {
+    digest.rolling_state_row_count = rolling.rowCount;
+    digest.rolling_state_digest = rolling.digest;
+  }
+  return digest;
 }
 
 function delta(row) {
@@ -1115,4 +1488,33 @@ function digestPair(hasher, key, value) {
   length.writeBigUInt64BE(BigInt(valueBytes.length));
   hasher.update(length);
   hasher.update(valueBytes);
+}
+
+function rollingState(rows) {
+  return rows.reduce(
+    (state, row) => rollingApply(state, row.key, null, row.value),
+    { digest: '0'.repeat(64), rowCount: 0 }
+  );
+}
+
+function rollingApply(state, key, oldValue, newValue) {
+  const modulo = 1n << 256n;
+  let value = BigInt(`0x${state.digest}`);
+  let rowCount = state.rowCount;
+  if (oldValue !== null && oldValue !== undefined) {
+    value = (value - rollingContribution(key, oldValue)) % modulo;
+    if (value < 0n) value += modulo;
+    rowCount -= 1;
+  }
+  if (newValue !== null && newValue !== undefined) {
+    value = (value + rollingContribution(key, newValue)) % modulo;
+    rowCount += 1;
+  }
+  return { digest: value.toString(16).padStart(64, '0'), rowCount };
+}
+
+function rollingContribution(key, value) {
+  const hasher = createHash('sha256');
+  digestPair(hasher, key, value);
+  return BigInt(`0x${hasher.digest('hex')}`);
 }
