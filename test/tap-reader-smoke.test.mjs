@@ -13,7 +13,9 @@ test('unchanged tap-reader TapProtocol reads mirrored writer shape', async () =>
     { key: 'dl', value: '1' },
     { key: 'dli/0', value: 'tap' },
     { key: 'd/"tap"', value: JSON.stringify({ tick: 'tap', dec: 8 }) },
-    { key: 'b/address1/"tap"', value: '100' }
+    { key: 'b/address1/"tap"', value: '100' },
+    { key: 'l/cert-locki0:0', value: JSON.stringify(certifiedLockRecord()) },
+    { key: 'lc/cert-locki0:0', value: JSON.stringify(certifiedLockConsumeRecord()) }
   ];
   const source = stateDigest(rows);
   const client = {
@@ -46,10 +48,79 @@ test('unchanged tap-reader TapProtocol reads mirrored writer shape', async () =>
   assert.equal(await tap.getDeploymentsLength(), 1);
   assert.deepEqual(await tap.getDeployments(0, 10), [{ tick: 'tap', dec: 8 }]);
   assert.equal(await tap.getBalance('address1', 'tap'), '100');
+  assert.deepEqual(await tap.getLock('cert-locki0:0'), certifiedLockRecord());
+  assert.deepEqual(await tap.getLockConsume('cert-locki0:0'), certifiedLockConsumeRecord());
 
   await mirror.close();
   await fs.rm(dir, { recursive: true, force: true });
 });
+
+function certifiedLockRecord() {
+  return {
+    id: 'cert-locki0:0',
+    owner: 'address1',
+    auth: 'auth1i0',
+    kind: 'htlc',
+    tick: 'tap',
+    amt: '10',
+    remaining: '10',
+    claim: 'address2',
+    refund: 'address1',
+    condition: { type: 'hashlock', hash: '0'.repeat(64) },
+    refund_after: 150,
+    data: null,
+    control: certifiedControlPolicy(),
+    blck: 123,
+    tx: 'tx1',
+    vo: 0,
+    val: '0',
+    ins: 'cert-locki0',
+    num: 1,
+    ts: 1700000000
+  };
+}
+
+function certifiedLockConsumeRecord() {
+  return {
+    lock: 'cert-locki0:0',
+    action: 'claim',
+    kind: 'htlc',
+    owner: 'address1',
+    target: 'address2',
+    tick: 'tap',
+    amt: '10',
+    cert: {
+      v: 1,
+      policy: 'policy1',
+      action: 'claim',
+      target: 'cert-locki0:0',
+      payload_hash: '1'.repeat(64),
+      nonce: 'nonce1',
+      valid_until: 149,
+      signers: ['02' + '1'.repeat(64)]
+    },
+    blck: 124,
+    tx: 'tx2',
+    vo: 0,
+    val: '0',
+    ins: 'claimi0',
+    num: 2,
+    ts: 1700000001
+  };
+}
+
+function certifiedControlPolicy() {
+  return {
+    type: 'cert',
+    id: 'policy1',
+    threshold: 1,
+    signers: ['02' + '1'.repeat(64)],
+    scope: ['claim', 'refund'],
+    expires: 200,
+    rules: { terminal_refund_after: 190 },
+    hash: '2'.repeat(64)
+  };
+}
 
 function stateDigest(rows) {
   const hasher = createHash('sha256');
