@@ -9,6 +9,13 @@ function envInt(name, fallback) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function envNonNegativeInt(name, fallback) {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
 const exportUrl = process.env.ORD_TAP_EXPORT_URL || 'http://127.0.0.1:5555';
 if (process.env.ORD_TAP_EXPORT_PUBLIC_BIND !== '1') {
   assertLoopbackTcpEndpoint(exportUrl);
@@ -31,6 +38,7 @@ const mirror = new TapWriterOrdTapMirror({
   deltaLimitBytes: envInt('TAP_WRITER_ORDTAP_DELTA_LIMIT_BYTES', 32 * 1024 * 1024),
   emptyCatchupLimit: envInt('TAP_WRITER_ORDTAP_EMPTY_CATCHUP_LIMIT', 1_000),
   pollMs: envInt('TAP_WRITER_ORDTAP_POLL_MS', 5_000),
+  progressLogMs: envNonNegativeInt('TAP_WRITER_ORDTAP_PROGRESS_LOG_MS', 60_000),
   swarm: process.env.TAP_WRITER_ORDTAP_DISABLE_SWARM !== '1',
   verifyTipState: process.env.TAP_WRITER_ORDTAP_VERIFY_TIP_STATE === '1',
   verifyRollingState: process.env.TAP_WRITER_ORDTAP_VERIFY_ROLLING_STATE === '1',

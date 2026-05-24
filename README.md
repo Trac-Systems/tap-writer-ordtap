@@ -106,6 +106,7 @@ Useful flags:
 - `TAP_WRITER_ORDTAP_DELTA_LIMIT=50000` controls delta page size.
 - `TAP_WRITER_ORDTAP_DELTA_LIMIT_BYTES=33554432` controls delta page byte size.
 - `TAP_WRITER_ORDTAP_EMPTY_CATCHUP_LIMIT=1000` limits how many zero-delta blocks are advanced in one poll.
+- `TAP_WRITER_ORDTAP_PROGRESS_LOG_MS=60000` controls periodic progress logs. Set `0` to disable.
 - `TAP_WRITER_ORDTAP_VERIFY_TIP_STATE=1` enables full Hyperbee-vs-ord-tap state digest checks when the mirror reaches the source watermark. This is intentionally optional because it scans the mirrored keyspace.
 - `TAP_WRITER_ORDTAP_VERIFY_ROLLING_STATE=1` verifies the source rolling state digest after every followed block before publishing it. This is linear in the block delta rows plus current-value reads for changed keys. It requires `ORD_TAP_WRITER_EXPORT_ROLLING_STATE=1` on the source and a mirror snapshot that has rolling metadata.
 - `TAP_WRITER_ORDTAP_NETWORK=mainnet|testnet|signet|regtest` rejects startup if the export reports a different network.

@@ -24,6 +24,7 @@ export class TapWriterOrdTapMirror {
     deltaLimit = 50000,
     deltaLimitBytes = 32 * 1024 * 1024,
     pollMs = 5000,
+    progressLogMs = 60000,
     swarm = true,
     verifyTipState = false,
     verifyRollingState = false,
@@ -41,6 +42,7 @@ export class TapWriterOrdTapMirror {
     this.deltaLimit = deltaLimit;
     this.deltaLimitBytes = deltaLimitBytes;
     this.pollMs = pollMs;
+    this.progressLogMs = progressLogMs;
     this.swarmEnabled = swarm;
     this.verifyTipState = verifyTipState;
     this.verifyRollingState = verifyRollingState;
@@ -51,6 +53,7 @@ export class TapWriterOrdTapMirror {
     this.stopped = false;
     this.lastDeltaBlock = 0;
     this.lastDeltaSequence = 0;
+    this.lastProgressLogAt = 0;
   }
 
   async open() {
@@ -672,10 +675,26 @@ export class TapWriterOrdTapMirror {
   async followForever() {
     while (!this.stopped) {
       const written = await this.followOnce();
+      await this.maybeLogProgress();
       if (written === 0) {
         await sleep(this.pollMs);
       }
     }
+  }
+
+  async maybeLogProgress(now = Date.now()) {
+    if (!this.progressLogMs) return;
+    if (this.lastProgressLogAt !== 0 && now - this.lastProgressLogAt < this.progressLogMs) return;
+    this.lastProgressLogAt = now;
+    const diagnostics = await this.diagnostics();
+    this.logger.log(
+      `tap-writer-ordtap progress height=${formatDiagnosticValue(diagnostics.mirrorHeight)} ` +
+      `source=${formatDiagnosticValue(diagnostics.sourceHeight)} ` +
+      `pending=${formatDiagnosticValue(diagnostics.pendingDeltas)} ` +
+      `peers=${formatDiagnosticValue(diagnostics.peerCount)} ` +
+      `network=${formatDiagnosticValue(diagnostics.network)} ` +
+      `lastReorg=${formatDiagnosticValue(diagnostics.lastReorg)}`
+    );
   }
 
   async computeExportStateDigest() {
@@ -730,6 +749,10 @@ export class TapWriterOrdTapMirror {
 function numberOrNull(value) {
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function formatDiagnosticValue(value) {
+  return value === null || value === undefined || value === '' ? 'unknown' : String(value);
 }
 
 function validateSnapshotRow(row) {

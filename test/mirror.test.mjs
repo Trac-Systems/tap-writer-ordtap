@@ -336,6 +336,36 @@ test('diagnostics reports source height, mirror height, feed key, peers, and reo
   await fs.rm(dir, { recursive: true, force: true });
 });
 
+test('follow loop emits periodic progress diagnostics', async () => {
+  const logs = [];
+  const mirror = new TapWriterOrdTapMirror({
+    client: {},
+    swarm: false,
+    progressLogMs: 1,
+    logger: { log(message) { logs.push(message); } }
+  });
+  mirror.followOnce = async () => {
+    mirror.stopped = true;
+    return 1;
+  };
+  mirror.diagnostics = async () => ({
+    sourceHeight: 130,
+    mirrorHeight: 123,
+    pendingDeltas: 7,
+    lastReorg: null,
+    feedKey: 'feed-key',
+    peerCount: 4,
+    network: 'mainnet',
+    exportProtocol: 'tap-writer-ordtap-v1'
+  });
+
+  await mirror.followForever();
+
+  assert.deepEqual(logs, [
+    'tap-writer-ordtap progress height=123 source=130 pending=7 peers=4 network=mainnet lastReorg=unknown'
+  ]);
+});
+
 test('snapshot refuses dirty target state', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
   const mirror = new TapWriterOrdTapMirror({
