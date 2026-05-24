@@ -1,5 +1,5 @@
 import { OrdTapExportClient } from './export-client.mjs';
-import { TapWriterOrdTapMirror } from './mirror.mjs';
+import { TapWriterOrdTapMirror, defaultStartBlockForNetwork } from './mirror.mjs';
 import { assertLoopbackTcpEndpoint } from './transport.mjs';
 
 function envInt(name, fallback) {
@@ -28,6 +28,8 @@ const client = new OrdTapExportClient({
   timeoutMs: envInt('ORD_TAP_EXPORT_TIMEOUT_MS', 60_000)
 });
 
+const expectedNetwork = process.env.TAP_WRITER_ORDTAP_NETWORK || null;
+
 const mirror = new TapWriterOrdTapMirror({
   client,
   storage: process.env.TAP_WRITER_ORDTAP_STORAGE || './tap-ordtap',
@@ -37,12 +39,16 @@ const mirror = new TapWriterOrdTapMirror({
   deltaLimit: envInt('TAP_WRITER_ORDTAP_DELTA_LIMIT', 50_000),
   deltaLimitBytes: envInt('TAP_WRITER_ORDTAP_DELTA_LIMIT_BYTES', 32 * 1024 * 1024),
   emptyCatchupLimit: envInt('TAP_WRITER_ORDTAP_EMPTY_CATCHUP_LIMIT', 1_000),
+  startBlock: envNonNegativeInt(
+    'TAP_WRITER_ORDTAP_START_BLOCK',
+    defaultStartBlockForNetwork(expectedNetwork)
+  ),
   pollMs: envInt('TAP_WRITER_ORDTAP_POLL_MS', 5_000),
   progressLogMs: envNonNegativeInt('TAP_WRITER_ORDTAP_PROGRESS_LOG_MS', 60_000),
   swarm: process.env.TAP_WRITER_ORDTAP_DISABLE_SWARM !== '1',
   verifyTipState: process.env.TAP_WRITER_ORDTAP_VERIFY_TIP_STATE === '1',
   verifyRollingState: process.env.TAP_WRITER_ORDTAP_VERIFY_ROLLING_STATE === '1',
-  expectedNetwork: process.env.TAP_WRITER_ORDTAP_NETWORK || null
+  expectedNetwork
 });
 
 process.on('SIGINT', async () => {

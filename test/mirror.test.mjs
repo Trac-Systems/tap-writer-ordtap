@@ -211,6 +211,64 @@ test('empty source snapshot follows from block zero for rolling verification', a
   await fs.rm(dir, { recursive: true, force: true });
 });
 
+test('fresh mainnet mirror waits at TAP bitmap start instead of replaying from genesis', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  let snapshotRequested = false;
+  let blockDigestRequested = false;
+  const client = {
+    async hello() {
+      return { network: 'mainnet', export_protocol: 'tap-writer-ordtap-v1', watermark: 769999 };
+    },
+    async retention() {
+      return retentionStatus({
+        watermark: 769999,
+        export_enabled_from_height: 0,
+        export_coverage_tip: null
+      });
+    },
+    async stateDigest() {
+      return { source_height: 770000, ...stateDigest([]) };
+    },
+    async snapshot() {
+      snapshotRequested = true;
+      return { source_height: 770000, rows: [], next_key: null };
+    },
+    async deltas({ fromBlock, fromSequence }) {
+      assert.equal(fromBlock, 779832);
+      assert.equal(fromSequence, 0);
+      return { rows: [], next: null };
+    },
+    async blockDigest() {
+      blockDigestRequested = true;
+      return blockDigest(779832, [], 'hash-779832');
+    }
+  };
+
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    startBlock: 779832,
+    expectedNetwork: 'mainnet',
+    swarm: false,
+    logger: { log() {} }
+  });
+
+  await mirror.open();
+  await mirror.bootstrapSnapshot();
+  assert.equal(snapshotRequested, false);
+  assert.equal(await mirror.currentBlock(), null);
+  assert.equal(mirror.lastDeltaBlock, 779832);
+  assert.equal((await mirror.bee.get('mirror/last-delta-block')).value, '779832');
+  assert.equal((await mirror.bee.get('mirror/start-block')).value, '779832');
+
+  assert.equal(await mirror.followOnce(), 0);
+  assert.equal(blockDigestRequested, false);
+  assert.equal(await mirror.currentBlock(), null);
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
 test('open rejects unexpected source network', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
   const mirror = new TapWriterOrdTapMirror({
@@ -492,6 +550,49 @@ test('delta follow applies puts, deletes, and advances block', async () => {
   assert.equal((await mirror.bee.get('mirror/last-delta-block')).value, '125');
   assert.equal((await mirror.bee.get('mirror/last-delta-sequence')).value, '0');
   assert.match((await mirror.bee.get('s/124')).value, /^[0-9]+$/);
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('delta follow applies multiple complete blocks from one page', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  const rows124 = [
+    delta({ height: 124, sequence: 0, op: 'put', key: 'a', value: '1', block_hash: 'hash-124' })
+  ];
+  const rows125 = [
+    delta({ height: 125, sequence: 0, op: 'put', key: 'b', value: '2', block_hash: 'hash-125' })
+  ];
+  let deltaCalls = 0;
+  const client = {
+    async deltas() {
+      deltaCalls += 1;
+      return { rows: [...rows124, ...rows125], next: [125, 1] };
+    },
+    async blockDigest({ height }) {
+      if (height === 124) return blockDigest(124, rows124, 'hash-124');
+      if (height === 125) return blockDigest(125, rows125, 'hash-125', 'hash-124');
+      throw new Error(`unexpected block digest ${height}`);
+    }
+  };
+
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    swarm: false,
+    logger: { log() {} }
+  });
+
+  await mirror.open();
+  await seedCurrentBlock(mirror, 123);
+  const written = await mirror.followOnce();
+
+  assert.equal(deltaCalls, 1);
+  assert.equal(written, 2);
+  assert.equal((await mirror.bee.get('a')).value, '1');
+  assert.equal((await mirror.bee.get('b')).value, '2');
+  assert.equal((await mirror.bee.get('block')).value, '125');
+  assert.equal((await mirror.bee.get('mirror/last-delta-block')).value, '126');
 
   await mirror.close();
   await fs.rm(dir, { recursive: true, force: true });

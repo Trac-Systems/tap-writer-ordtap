@@ -74,8 +74,7 @@ module.exports = {
         ORD_TAP_WRITER_EXPORT: '1',
         ORD_TAP_WRITER_EXPORT_CONSUMER_ID: 'mirror-mainnet-1',
         ORD_TAP_WRITER_EXPORT_TOKEN: EXPORT_TOKEN,
-        ORD_TAP_WRITER_EXPORT_ENDPOINT: `unix://${EXPORT_SOCKET}`,
-        ORD_TAP_WRITER_EXPORT_ROLLING_STATE: '1'
+        ORD_TAP_WRITER_EXPORT_ENDPOINT: `unix://${EXPORT_SOCKET}`
       }
     },
     {
@@ -89,8 +88,8 @@ module.exports = {
         ORD_TAP_EXPORT_TOKEN: EXPORT_TOKEN,
         TAP_WRITER_ORDTAP_NETWORK: 'mainnet',
         TAP_WRITER_ORDTAP_STORAGE: '/path/to/tap-writer-ordtap-storage',
-        TAP_WRITER_ORDTAP_VERIFY_ROLLING_STATE: '1',
-        TAP_WRITER_ORDTAP_PROGRESS_LOG_MS: '60000',
+        TAP_WRITER_ORDTAP_START_BLOCK: '779832',
+        TAP_WRITER_ORDTAP_PROGRESS_LOG_MS: '60000'
       }
     }
   ]
@@ -167,6 +166,7 @@ Useful flags:
 - `TAP_WRITER_ORDTAP_DELTA_LIMIT=50000` controls delta page size.
 - `TAP_WRITER_ORDTAP_DELTA_LIMIT_BYTES=33554432` controls delta page byte size.
 - `TAP_WRITER_ORDTAP_EMPTY_CATCHUP_LIMIT=1000` limits how many zero-delta blocks are advanced in one poll.
+- `TAP_WRITER_ORDTAP_START_BLOCK` controls the first block the mirror may publish from. The default is `779832` for `TAP_WRITER_ORDTAP_NETWORK=mainnet` and `0` for other networks.
 - `TAP_WRITER_ORDTAP_PROGRESS_LOG_MS=60000` controls periodic progress logs. Set `0` to disable.
 - `TAP_WRITER_ORDTAP_VERIFY_TIP_STATE=1` enables full Hyperbee-vs-ord-tap state digest checks when the mirror reaches the source watermark. This is intentionally optional because it scans the mirrored keyspace.
 - `TAP_WRITER_ORDTAP_VERIFY_ROLLING_STATE=1` verifies the source rolling state digest after every followed block before publishing it. This is linear in the block delta rows plus current-value reads for changed keys. It requires `ORD_TAP_WRITER_EXPORT_ROLLING_STATE=1` on the source and a mirror snapshot that has rolling metadata.

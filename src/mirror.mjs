@@ -14,6 +14,12 @@ const DEFAULT_BOOTSTRAP = [
   'node3.hyperdht.org:49737'
 ];
 
+export const MAINNET_TAP_START_BLOCK = 779832;
+
+export function defaultStartBlockForNetwork(network) {
+  return String(network ?? '').toLowerCase() === 'mainnet' ? MAINNET_TAP_START_BLOCK : 0;
+}
+
 export class TapWriterOrdTapMirror {
   constructor({
     client,
@@ -29,6 +35,7 @@ export class TapWriterOrdTapMirror {
     verifyTipState = false,
     verifyRollingState = false,
     emptyCatchupLimit = 1000,
+    startBlock = 0,
     expectedNetwork = null,
     bootstrap = DEFAULT_BOOTSTRAP,
     logger = console
@@ -47,6 +54,7 @@ export class TapWriterOrdTapMirror {
     this.verifyTipState = verifyTipState;
     this.verifyRollingState = verifyRollingState;
     this.emptyCatchupLimit = emptyCatchupLimit;
+    this.startBlock = toNonNegativeInteger(startBlock, 'startBlock');
     this.expectedNetwork = expectedNetwork;
     this.bootstrap = bootstrap;
     this.logger = logger;
@@ -146,6 +154,15 @@ export class TapWriterOrdTapMirror {
     ) {
       throw new Error('invalid source state digest');
     }
+
+    if (this.startBlock > 0 && sourceHeight <= this.startBlock) {
+      if (snapshotId && typeof this.client.snapshotClose === 'function') {
+        await this.client.snapshotClose({ snapshotId }).catch(() => {});
+      }
+      await this.initializeWaitingForStart(sourceHeight, sourceDigest, sourceRowCount);
+      return;
+    }
+
     const snapshotHasher = createHash('sha256');
     let rollingState = emptyRollingState();
     let snapshotRows = 0;
@@ -242,6 +259,26 @@ export class TapWriterOrdTapMirror {
     );
   }
 
+  async initializeWaitingForStart(sourceHeight, sourceDigest, sourceRowCount) {
+    const batch = this.bee.batch();
+    await batch.del('block');
+    await batch.put('mirror/source-digest', sourceDigest);
+    await batch.put('mirror/source-row-count', String(sourceRowCount));
+    await batch.put('mirror/rolling-state-digest', emptyRollingState().digest);
+    await batch.put('mirror/rolling-state-row-count', '0');
+    await batch.del('mirror/rolling-state-block');
+    await batch.del('mirror/last-public-block');
+    await batch.put('mirror/start-block', String(this.startBlock));
+    await batch.put('mirror/last-delta-block', String(this.startBlock));
+    await batch.put('mirror/last-delta-sequence', '0');
+    await batch.flush();
+    this.lastDeltaBlock = this.startBlock;
+    this.lastDeltaSequence = 0;
+    this.logger.log(
+      `snapshot postponed: ord-tap source height ${sourceHeight} is before TAP start block ${this.startBlock}`
+    );
+  }
+
   async openSourceSnapshot() {
     if (typeof this.client.snapshotOpen === 'function') {
       return this.client.snapshotOpen();
@@ -305,18 +342,63 @@ export class TapWriterOrdTapMirror {
       if (advanced > 0) return advanced;
     }
 
-    const block = await this.readCompleteDeltaBlock(page);
-    if (!block) return 0;
-
-    let written = 0;
-    if (await this.applyBlockRows(block.rows, block.digest)) {
-      written = block.rows.length;
-    }
+    const written = await this.applyDeltaPageBlocks(page);
 
     if (this.verifyTipState && retention && written > 0) {
       await this.verifyCurrentStateDigestIfAtTip(retention);
     }
 
+    return written;
+  }
+
+  async applyDeltaPageBlocks(page) {
+    if (!Array.isArray(page.rows)) {
+      throw new Error('invalid delta response: rows missing');
+    }
+    if (page.rows.length === 0) return 0;
+
+    let written = 0;
+    let offset = 0;
+    while (offset < page.rows.length) {
+      const rowHeight = Number(page.rows[offset]?.height);
+      if (!Number.isSafeInteger(rowHeight)) {
+        throw new Error('invalid delta response: row height missing');
+      }
+      if (rowHeight > this.lastDeltaBlock) {
+        return written;
+      }
+      if (rowHeight < this.lastDeltaBlock) {
+        throw new Error(`delta row ${rowHeight} is behind mirror cursor ${this.lastDeltaBlock}`);
+      }
+
+      let end = offset;
+      while (end < page.rows.length && Number(page.rows[end].height) === rowHeight) {
+        validateDeltaRow(page.rows[end]);
+        end += 1;
+      }
+      const rows = page.rows.slice(offset, end);
+      const digest = await this.fetchBlockDigest(rowHeight);
+      const expectedRows = Number(digest.delta_rows);
+      if (!Number.isSafeInteger(expectedRows) || expectedRows < 0) {
+        throw new Error(`invalid delta row count for block ${rowHeight}`);
+      }
+      if (rows.length < expectedRows) {
+        if (written > 0) return written;
+        const block = await this.readCompleteDeltaBlock(page);
+        if (!block) return 0;
+        return await this.applyBlockRows(block.rows, block.digest) ? block.rows.length : 0;
+      }
+      if (rows.length > expectedRows) {
+        throw new Error(`delta block ${rowHeight} has too many rows`);
+      }
+
+      this.verifyBlockRows(rows, digest);
+      if (!(await this.applyBlockRows(rows, digest))) {
+        return written;
+      }
+      written += rows.length;
+      offset = end;
+    }
     return written;
   }
 
@@ -396,7 +478,13 @@ export class TapWriterOrdTapMirror {
     if (typeof this.client.retention !== 'function') return null;
     const status = await this.client.retention();
     const currentBlock = await this.currentBlock();
-    const hasMirrorState = currentBlock !== null || this.lastDeltaBlock > 0 || this.lastDeltaSequence > 0;
+    const waitingForStart = currentBlock === null &&
+      this.startBlock > 0 &&
+      this.lastDeltaBlock === this.startBlock &&
+      this.lastDeltaSequence === 0;
+    const hasMirrorState = currentBlock !== null ||
+      this.lastDeltaSequence > 0 ||
+      (this.lastDeltaBlock > 0 && !waitingForStart);
     if (hasMirrorState) {
       const exportEnabledFrom = numberOrNull(status.export_enabled_from_height);
       const exportCoverageTip = numberOrNull(status.export_coverage_tip);
@@ -751,8 +839,8 @@ export class TapWriterOrdTapMirror {
     return {
       sourceHeight,
       mirrorHeight,
-      pendingDeltas: sourceHeight !== null && mirrorHeight !== null
-        ? Math.max(0, sourceHeight - mirrorHeight)
+      pendingDeltas: sourceHeight !== null && (mirrorHeight !== null || this.startBlock > 0)
+        ? Math.max(0, sourceHeight - (mirrorHeight ?? this.startBlock - 1))
         : null,
       lastReorg: reorgs.length > 0 ? reorgs[reorgs.length - 1] : null,
       feedKey: this.core?.key ? b4a.toString(this.core.key, 'hex') : null,
@@ -778,6 +866,14 @@ function numberOrNull(value) {
   if (value === null || value === undefined || value === '') return null;
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function toNonNegativeInteger(value, label) {
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new Error(`${label} must be a non-negative integer`);
+  }
+  return parsed;
 }
 
 function formatDiagnosticValue(value) {
