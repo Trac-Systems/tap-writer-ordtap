@@ -491,6 +491,54 @@ test('follow loop emits periodic progress diagnostics', async () => {
   ]);
 });
 
+test('follow loop retries transient export errors without exiting', async () => {
+  const logs = [];
+  const mirror = new TapWriterOrdTapMirror({
+    client: {},
+    swarm: false,
+    pollMs: 0,
+    retryMs: 0,
+    progressLogMs: 0,
+    logger: {
+      log(message) { logs.push(`log:${message}`); },
+      warn(message) { logs.push(`warn:${message}`); }
+    }
+  });
+  let attempts = 0;
+  mirror.followOnce = async () => {
+    attempts += 1;
+    if (attempts === 1) throw new Error('request aborted');
+    mirror.stopped = true;
+    return 1;
+  };
+
+  await mirror.followForever();
+
+  assert.equal(attempts, 2);
+  assert.deepEqual(logs, [
+    'warn:tap-writer-ordtap transient export error: request aborted; retrying in 0ms'
+  ]);
+});
+
+test('follow loop still stops on parity-critical errors', async () => {
+  const mirror = new TapWriterOrdTapMirror({
+    client: {},
+    swarm: false,
+    pollMs: 0,
+    retryMs: 0,
+    progressLogMs: 0,
+    logger: { log() {}, warn() {} }
+  });
+  mirror.followOnce = async () => {
+    throw new Error('rolling state digest mismatch for block 124');
+  };
+
+  await assert.rejects(
+    () => mirror.followForever(),
+    /rolling state digest mismatch for block 124/
+  );
+});
+
 test('snapshot refuses dirty target state', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
   const mirror = new TapWriterOrdTapMirror({

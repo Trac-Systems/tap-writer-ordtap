@@ -44,6 +44,7 @@ const mirror = new TapWriterOrdTapMirror({
     defaultStartBlockForNetwork(expectedNetwork)
   ),
   pollMs: envInt('TAP_WRITER_ORDTAP_POLL_MS', 5_000),
+  retryMs: envNonNegativeInt('TAP_WRITER_ORDTAP_RETRY_MS', envInt('TAP_WRITER_ORDTAP_POLL_MS', 5_000)),
   progressLogMs: envNonNegativeInt('TAP_WRITER_ORDTAP_PROGRESS_LOG_MS', 60_000),
   swarm: process.env.TAP_WRITER_ORDTAP_DISABLE_SWARM !== '1',
   verifyTipState: process.env.TAP_WRITER_ORDTAP_VERIFY_TIP_STATE === '1',

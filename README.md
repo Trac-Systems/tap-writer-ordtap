@@ -167,9 +167,10 @@ Useful flags:
 - `TAP_WRITER_ORDTAP_DELTA_LIMIT_BYTES=33554432` controls delta page byte size.
 - `TAP_WRITER_ORDTAP_EMPTY_CATCHUP_LIMIT=1000` limits how many zero-delta blocks are advanced in one poll.
 - `TAP_WRITER_ORDTAP_START_BLOCK` controls the first block the mirror may publish from. The default is `779832` for `TAP_WRITER_ORDTAP_NETWORK=mainnet` and `0` for other networks.
+- `TAP_WRITER_ORDTAP_RETRY_MS=5000` controls retry delay after transient export transport failures. Digest, coverage, reorg, and missing-delta errors still stop the mirror.
 - `TAP_WRITER_ORDTAP_PROGRESS_LOG_MS=60000` controls periodic progress logs. Set `0` to disable.
 - `TAP_WRITER_ORDTAP_VERIFY_TIP_STATE=1` enables full Hyperbee-vs-ord-tap state digest checks when the mirror reaches the source watermark. This is intentionally optional because it scans the mirrored keyspace.
-- `TAP_WRITER_ORDTAP_VERIFY_ROLLING_STATE=1` verifies the source rolling state digest after every followed block before publishing it. This is linear in the block delta rows plus current-value reads for changed keys. It requires `ORD_TAP_WRITER_EXPORT_ROLLING_STATE=1` on the source and a mirror snapshot that has rolling metadata.
+- `TAP_WRITER_ORDTAP_VERIFY_ROLLING_STATE=1` verifies the source rolling state digest after every followed block before publishing it. This is linear in the block delta rows plus current-value reads for changed keys. It requires `ORD_TAP_WRITER_EXPORT_ROLLING_STATE=1` on the source and a mirror snapshot that has rolling metadata. The source must enable rolling export before indexing/export starts, or use a fresh index/export path; ord-tap fails closed if rolling export is enabled later on an existing non-empty TAP index.
 - `TAP_WRITER_ORDTAP_NETWORK=mainnet|testnet|signet|regtest` rejects startup if the export reports a different network.
 
 Optional rolling verification uses both sides:

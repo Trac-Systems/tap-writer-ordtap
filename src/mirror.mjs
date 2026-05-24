@@ -36,6 +36,7 @@ export class TapWriterOrdTapMirror {
     verifyRollingState = false,
     emptyCatchupLimit = 1000,
     startBlock = 0,
+    retryMs = null,
     expectedNetwork = null,
     bootstrap = DEFAULT_BOOTSTRAP,
     logger = console
@@ -55,6 +56,9 @@ export class TapWriterOrdTapMirror {
     this.verifyRollingState = verifyRollingState;
     this.emptyCatchupLimit = emptyCatchupLimit;
     this.startBlock = toNonNegativeInteger(startBlock, 'startBlock');
+    this.retryMs = retryMs === null || retryMs === undefined
+      ? this.pollMs
+      : toNonNegativeInteger(retryMs, 'retryMs');
     this.expectedNetwork = expectedNetwork;
     this.bootstrap = bootstrap;
     this.logger = logger;
@@ -790,10 +794,22 @@ export class TapWriterOrdTapMirror {
 
   async followForever() {
     while (!this.stopped) {
-      const written = await this.followOnce();
-      await this.maybeLogProgress();
-      if (written === 0) {
-        await sleep(this.pollMs);
+      try {
+        const written = await this.followOnce();
+        await this.maybeLogProgress();
+        if (written === 0) {
+          await sleep(this.pollMs);
+        }
+      } catch (error) {
+        if (!isRetryableFollowError(error)) {
+          throw error;
+        }
+        const message = error && error.message ? error.message : String(error);
+        const log = typeof this.logger.warn === 'function'
+          ? this.logger.warn.bind(this.logger)
+          : this.logger.log.bind(this.logger);
+        log(`tap-writer-ordtap transient export error: ${message}; retrying in ${this.retryMs}ms`);
+        await sleep(this.retryMs);
       }
     }
   }
@@ -1010,4 +1026,30 @@ function isMirrorOnlyKey(key) {
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function isRetryableFollowError(error) {
+  if (!error) return false;
+  if (error.retryable === true || error.tapExportRetryable === true) return true;
+  const code = String(error.code ?? '');
+  if ([
+    'EABORTED',
+    'ECONNABORTED',
+    'ECONNREFUSED',
+    'ECONNRESET',
+    'EPIPE',
+    'ENOENT',
+    'ETIMEDOUT',
+    'UND_ERR_CONNECT_TIMEOUT',
+    'UND_ERR_HEADERS_TIMEOUT',
+    'UND_ERR_SOCKET'
+  ].includes(code)) {
+    return true;
+  }
+  const message = String(error.message ?? error).toLowerCase();
+  return message === 'request aborted' ||
+    message.includes('fetch failed') ||
+    message.includes('socket hang up') ||
+    message.includes('other side closed') ||
+    message.includes('terminated');
 }
