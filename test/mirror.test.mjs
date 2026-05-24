@@ -144,6 +144,73 @@ test('snapshot uses open/read/close with resumable page cursors', async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
+test('empty source snapshot follows from block zero for rolling verification', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  const block0Rows = [
+    delta({ height: 0, sequence: 0, op: 'put', key: 'hdr/0', value: '{"bits":1}', block_hash: '00000000' })
+  ];
+  const block0State = rollingState([{ key: 'hdr/0', value: '{"bits":1}' }]);
+  const client = {
+    async hello() {
+      return retentionStatus({ watermark: 0 });
+    },
+    async retention() {
+      return retentionStatus({
+        watermark: 0,
+        export_enabled_from_height: 0,
+        export_coverage_tip: 0,
+        rolling_enabled_from_height: 0,
+        rolling_state_tip: 0,
+        rolling_state_row_count: block0State.rowCount,
+        rolling_state_digest: block0State.digest
+      });
+    },
+    async stateDigest() {
+      return { source_height: 0, ...stateDigest([]) };
+    },
+    async snapshot({ afterKey }) {
+      return afterKey
+        ? { source_height: 0, rows: [], next_key: null }
+        : { source_height: 0, rows: [], next_key: null };
+    },
+    async deltas({ fromBlock, fromSequence }) {
+      assert.equal(fromBlock, 0);
+      assert.equal(fromSequence, 0);
+      return { rows: block0Rows, next: [0, 1] };
+    },
+    async blockDigest({ height }) {
+      assert.equal(height, 0);
+      return blockDigest(0, block0Rows, '00000000', null, block0State);
+    }
+  };
+
+  const logs = [];
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    swarm: false,
+    verifyRollingState: true,
+    logger: { log(message) { logs.push(message); } }
+  });
+
+  await mirror.open();
+  await mirror.bootstrapSnapshot();
+  assert.equal(await mirror.currentBlock(), null);
+  assert.equal(mirror.lastDeltaBlock, 0);
+  assert.equal((await mirror.bee.get('mirror/last-delta-block')).value, '0');
+  assert.equal(await mirror.bee.get('block'), null);
+
+  await mirror.followOnce();
+  assert.equal(await mirror.currentBlock(), 0);
+  assert.equal((await mirror.bee.get('hdr/0')).value, '{"bits":1}');
+  assert.equal((await mirror.bee.get('mirror/rolling-state-digest')).value, block0State.digest);
+  assert.equal((await mirror.bee.get('mirror/rolling-state-row-count')).value, '1');
+  assert(logs.includes('snapshot complete before first ord-tap block'));
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
 test('open rejects unexpected source network', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
   const mirror = new TapWriterOrdTapMirror({
@@ -461,6 +528,80 @@ test('delta follow advances zero-delta blocks using block digests', async () => 
   assert.equal((await mirror.bee.get('mirror/last-delta-block')).value, '127');
   assert.match((await mirror.bee.get('s/124')).value, /^[0-9]+$/);
   assert.match((await mirror.bee.get('s/126')).value, /^[0-9]+$/);
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('delta follow does not empty-catch-up beyond export coverage', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  let blockDigestCalls = 0;
+  const client = {
+    async retention() {
+      return retentionStatus({ watermark: 1, export_coverage_tip: null });
+    },
+    async deltas() {
+      return { rows: [], next: null };
+    },
+    async blockDigest() {
+      blockDigestCalls += 1;
+      return blockDigest(0, [], 'hash-0');
+    }
+  };
+
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    swarm: false,
+    logger: { log() {} }
+  });
+
+  await mirror.open();
+  assert.equal(await mirror.followOnce(), 0);
+  assert.equal(await mirror.currentBlock(), null);
+  assert.equal(blockDigestCalls, 0);
+
+  await mirror.close();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('delta follow does not empty-catch-up beyond rolling coverage when enabled', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tap-writer-ordtap-'));
+  let blockDigestCalls = 0;
+  const empty = rollingState([]);
+  const client = {
+    async retention() {
+      return retentionStatus({
+        watermark: 1,
+        export_coverage_tip: 1,
+        rolling_enabled_from_height: 0,
+        rolling_state_tip: null,
+        rolling_state_row_count: empty.rowCount,
+        rolling_state_digest: empty.digest
+      });
+    },
+    async deltas() {
+      return { rows: [], next: null };
+    },
+    async blockDigest() {
+      blockDigestCalls += 1;
+      return blockDigest(0, [], 'hash-0', null, empty);
+    }
+  };
+
+  const mirror = new TapWriterOrdTapMirror({
+    client,
+    storage: dir,
+    verifyRollingState: true,
+    swarm: false,
+    logger: { log() {} }
+  });
+
+  await mirror.open();
+  await seedRollingState(mirror, null, empty);
+  assert.equal(await mirror.followOnce(), 0);
+  assert.equal(await mirror.currentBlock(), null);
+  assert.equal(blockDigestCalls, 0);
 
   await mirror.close();
   await fs.rm(dir, { recursive: true, force: true });

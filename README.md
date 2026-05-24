@@ -50,6 +50,67 @@ TAP_WRITER_ORDTAP_STORAGE="/path/to/tap-writer-ordtap-storage" \
 npm start
 ```
 
+PM2 ecosystem example, saved as `ecosystem.config.js`:
+
+```js
+const EXPORT_TOKEN = 'replace-with-long-random-secret';
+const EXPORT_SOCKET = '/tmp/ord-tap-export-mainnet.sock';
+
+module.exports = {
+  apps: [
+    {
+      name: 'ord-tap',
+      cwd: '/path/to/ord-tap',
+      script: '/path/to/ord-tap/target/release/ord',
+      args: [
+        '--index', '/path/to/ord-tap.redb',
+        '--bitcoin-data-dir', '/path/to/bitcoin-data',
+        'server',
+        '--http-port', '5555'
+      ],
+      env: {
+        RUST_LOG: 'info',
+        RUST_BACKTRACE: '1',
+        ORD_TAP_WRITER_EXPORT: '1',
+        ORD_TAP_WRITER_EXPORT_CONSUMER_ID: 'mirror-mainnet-1',
+        ORD_TAP_WRITER_EXPORT_TOKEN: EXPORT_TOKEN,
+        ORD_TAP_WRITER_EXPORT_ENDPOINT: `unix://${EXPORT_SOCKET}`,
+        ORD_TAP_WRITER_EXPORT_ROLLING_STATE: '1'
+      }
+    },
+    {
+      name: 'tap-writer-ordtap',
+      cwd: '/path/to/tap-writer-ordtap',
+      script: 'src/main.mjs',
+      interpreter: '/path/to/node-v20.10.0/bin/node',
+      env: {
+        ORD_TAP_EXPORT_URL: `unix://${EXPORT_SOCKET}`,
+        ORD_TAP_EXPORT_CONSUMER_ID: 'mirror-mainnet-1',
+        ORD_TAP_EXPORT_TOKEN: EXPORT_TOKEN,
+        TAP_WRITER_ORDTAP_NETWORK: 'mainnet',
+        TAP_WRITER_ORDTAP_STORAGE: '/path/to/tap-writer-ordtap-storage',
+        TAP_WRITER_ORDTAP_VERIFY_ROLLING_STATE: '1',
+        TAP_WRITER_ORDTAP_PROGRESS_LOG_MS: '60000',
+      }
+    }
+  ]
+};
+```
+
+Start it with PM2:
+
+```sh
+pm2 start /path/to/ecosystem.config.js
+pm2 logs tap-writer-ordtap
+pm2 save
+```
+
+After editing the ecosystem file:
+
+```sh
+pm2 restart /path/to/ecosystem.config.js --update-env
+```
+
 Required variables are only:
 
 - `ord-tap`: `ORD_TAP_WRITER_EXPORT=1`, `ORD_TAP_WRITER_EXPORT_CONSUMER_ID`, `ORD_TAP_WRITER_EXPORT_TOKEN`, and normally `ORD_TAP_WRITER_EXPORT_ENDPOINT`.

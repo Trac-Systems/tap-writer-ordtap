@@ -213,19 +213,33 @@ export class TapWriterOrdTapMirror {
       throw new Error('ord-tap snapshot digest changed during export; retry snapshot');
     }
 
-    const watermark = Math.max(0, sourceHeight - 1);
-    await this.bee.put('block', String(watermark));
+    const hasPublicBlock = sourceHeight > 0;
+    const watermark = hasPublicBlock ? sourceHeight - 1 : null;
+    if (hasPublicBlock) {
+      await this.bee.put('block', String(watermark));
+    } else {
+      await this.bee.del('block');
+    }
     await this.bee.put('mirror/source-digest', sourceDigest);
     await this.bee.put('mirror/source-row-count', String(sourceRowCount));
     await this.bee.put('mirror/rolling-state-digest', rollingState.digest);
     await this.bee.put('mirror/rolling-state-row-count', String(rollingState.rowCount));
-    await this.bee.put('mirror/rolling-state-block', String(watermark));
-    await this.bee.put('mirror/last-public-block', String(watermark));
-    await this.bee.put('mirror/last-delta-block', String(watermark + 1));
+    if (hasPublicBlock) {
+      await this.bee.put('mirror/rolling-state-block', String(watermark));
+      await this.bee.put('mirror/last-public-block', String(watermark));
+    } else {
+      await this.bee.del('mirror/rolling-state-block');
+      await this.bee.del('mirror/last-public-block');
+    }
+    await this.bee.put('mirror/last-delta-block', String(sourceHeight));
     await this.bee.put('mirror/last-delta-sequence', '0');
-    this.lastDeltaBlock = watermark + 1;
+    this.lastDeltaBlock = sourceHeight;
     this.lastDeltaSequence = 0;
-    this.logger.log(`snapshot complete at ord-tap watermark ${watermark}`);
+    this.logger.log(
+      hasPublicBlock
+        ? `snapshot complete at ord-tap watermark ${watermark}`
+        : 'snapshot complete before first ord-tap block'
+    );
   }
 
   async openSourceSnapshot() {
@@ -278,7 +292,7 @@ export class TapWriterOrdTapMirror {
     });
 
     if (!Array.isArray(page.rows) || page.rows.length === 0) {
-      const advanced = await this.catchUpEmptyBlocks(retention?.watermark);
+      const advanced = await this.catchUpEmptyBlocks(this.coveredWatermark(retention));
       if (this.verifyTipState && retention && advanced > 0) {
         await this.verifyCurrentStateDigestIfAtTip(retention);
       }
@@ -438,6 +452,20 @@ export class TapWriterOrdTapMirror {
       );
     }
     return status;
+  }
+
+  coveredWatermark(retention) {
+    if (!retention) return null;
+    const watermark = numberOrNull(retention.watermark);
+    const exportCoverageTip = numberOrNull(retention.export_coverage_tip);
+    if (watermark === null || exportCoverageTip === null) return null;
+    let covered = Math.min(watermark, exportCoverageTip);
+    if (this.verifyRollingState) {
+      const rollingStateTip = numberOrNull(retention.rolling_state_tip);
+      if (rollingStateTip === null) return null;
+      covered = Math.min(covered, rollingStateTip);
+    }
+    return covered;
   }
 
   async verifyCurrentStateDigestIfAtTip(retention) {
@@ -747,6 +775,7 @@ export class TapWriterOrdTapMirror {
 }
 
 function numberOrNull(value) {
+  if (value === null || value === undefined || value === '') return null;
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
