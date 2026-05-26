@@ -100,7 +100,8 @@ function fakeTapResult(method, args) {
     method.includes('Refunds') ||
     method.includes('Withdrawals') ||
     method.includes('Contributions') ||
-    method.includes('Cancels')
+    method.includes('Cancels') ||
+    method.includes('Resolutions')
   ) {
     return [];
   }

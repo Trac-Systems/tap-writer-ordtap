@@ -16,6 +16,7 @@ test('unchanged tap-reader TapProtocol reads mirrored writer shape', async () =>
     { key: 'b/address1/"tap"', value: '100' },
     { key: 'l/cert-locki0:0', value: JSON.stringify(certifiedLockRecord()) },
     { key: 'lc/cert-locki0:0', value: JSON.stringify(certifiedLockConsumeRecord()) },
+    ...saleRows(),
     ...perpRows()
   ];
   const source = stateDigest(rows);
@@ -51,6 +52,8 @@ test('unchanged tap-reader TapProtocol reads mirrored writer shape', async () =>
   assert.equal(await tap.getBalance('address1', 'tap'), '100');
   assert.deepEqual(await tap.getLock('cert-locki0:0'), certifiedLockRecord());
   assert.deepEqual(await tap.getLockConsume('cert-locki0:0'), certifiedLockConsumeRecord());
+  assert.deepEqual(await tap.getSaleResolutions(0, 10), [saleResolveRecord()]);
+  assert.deepEqual(await tap.getSaleResolutionsByAuthority('sale-authi0:0', 0, 10), [saleResolveRecord()]);
   assert.deepEqual(await tap.getPerpPolicy('perp-main'), perpPolicy());
   assert.deepEqual(await tap.getPerpGroup('groupi0:0'), perpGroup());
   assert.deepEqual(await tap.getPerpPosition('posi0:0'), perpPosition());
@@ -260,6 +263,22 @@ function perpEvidence() {
   };
 }
 
+function saleResolveRecord() {
+  return {
+    id: 'sres-resolvei0:0',
+    auth: 'sale-authi0:0',
+    out: 'failed',
+    reason: 'inventory-underfunded',
+    blck: 124,
+    tx: 'txsres',
+    vo: 0,
+    val: '0',
+    ins: 'resolvei0',
+    num: 7,
+    ts: 1700000005
+  };
+}
+
 function perpRows() {
   const policyRecord = { ...perpPolicy(), blck: 123, tx: 'txp', vo: 0, val: '0', ins: 'policyi0', num: 1, ts: 1700000000 };
   const groupRecord = { ...perpGroup(), blck: 123, tx: 'txg', vo: 0, val: '0', ins: 'groupi0', num: 2, ts: 1700000000 };
@@ -315,6 +334,20 @@ function perpRows() {
     { key: 'blck/perp/evidence/124', value: '1' },
     { key: 'blcki/perp/evidence/124/0', value: 'evidence1' },
     { key: 'perp/cl/posi0:0', value: JSON.stringify(perpClaim()) }
+  ];
+}
+
+function saleRows() {
+  const record = saleResolveRecord();
+  return [
+    { key: 'sresl', value: '1' },
+    { key: 'sresli/0', value: JSON.stringify(record) },
+    { key: 'sresa/sale-authi0:0', value: '1' },
+    { key: 'sresai/sale-authi0:0/0', value: JSON.stringify(record) },
+    { key: 'tx/sres/txsres', value: '1' },
+    { key: 'txi/sres/txsres/0', value: JSON.stringify(record) },
+    { key: 'blck/sres/124', value: '1' },
+    { key: 'blcki/sres/124/0', value: JSON.stringify(record) }
   ];
 }
 
