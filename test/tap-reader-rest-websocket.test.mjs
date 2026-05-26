@@ -417,7 +417,12 @@ function perpPolicy() {
     threshold: 1,
     assets: { tap: '*', ext: '*' },
     oracle: { signers: ['02' + '3'.repeat(64)], threshold: 1, rules: ['spot-vwap-v1'], max_age: '144' },
-    fee: { mode: 'settlement-positive-payout-bps-v1', bps: '200', receiver: { tt: 'a', to: 'fee' } },
+    fee: {
+      mode: 'settlement-positive-payout-bps-v1',
+      bps: '200',
+      receiver: { tt: 'a', to: 'fee', share: '10000', rl: 'pf' },
+      receivers: [{ tt: 'a', to: 'fee', share: '10000', rl: 'pf' }]
+    },
     bounty: { activate: '3000', liquidate: '0', settle: '3000' },
     fallback: { type: 'last-valid-at-expiry-v1' }
   };
@@ -549,7 +554,14 @@ function perpSettlement() {
     group: 'groupi0:0',
     state: 'settled',
     final_price: { p: '100', q: '1', seq: '1' },
-    settlement: { total_equity: '100', claim_pool: '98', assigned: '98', fee: '2', defaulted: false },
+    settlement: {
+      total_equity: '100',
+      claim_pool: '98',
+      assigned: '98',
+      fee: '2',
+      fees: [{ tt: 'a', to: 'fee', share: '10000', rl: 'pf', amt: '2' }],
+      defaulted: false
+    },
     collateral: { ty: 'tap', tick: 'tap', tick_key: '"tap"' },
     blck: 123,
     tx: 'txs',

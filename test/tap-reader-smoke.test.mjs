@@ -149,7 +149,12 @@ function perpPolicy() {
     threshold: 1,
     assets: { tap: '*', ext: '*' },
     oracle: { signers: ['02' + '3'.repeat(64)], threshold: 1, rules: ['spot-vwap-v1'], max_age: '144' },
-    fee: { mode: 'settlement-positive-payout-bps-v1', bps: '200', receiver: { tt: 'a', to: 'fee' } },
+    fee: {
+      mode: 'settlement-positive-payout-bps-v1',
+      bps: '200',
+      receiver: { tt: 'a', to: 'fee', share: '10000', rl: 'pf' },
+      receivers: [{ tt: 'a', to: 'fee', share: '10000', rl: 'pf' }]
+    },
     bounty: { activate: '3000', liquidate: '0', settle: '3000' },
     fallback: { type: 'last-valid-at-expiry-v1' }
   };
