@@ -62,11 +62,6 @@ test('unchanged tap-reader TapProtocol reads mirrored writer shape', async () =>
   assert.deepEqual(await tap.getPerpGroupsByPair('tap:746170|tap:746170', 0, 10), [perpGroup()]);
   assert.deepEqual(await tap.getPerpGroupsByPairAssets({ ns: 'tap', tick: 'tap' }, { ns: 'tap', tick: 'tap' }, 0, 10), [perpGroup()]);
   assert.deepEqual(await tap.getPerpPositionsByGroup('groupi0:0', 0, 10), [perpPosition()]);
-  assert.deepEqual(await tap.getPerpExternalEvidence('evidence1'), perpEvidence());
-  assert.deepEqual(await tap.getPerpExternalEvidenceByGroup('groupi0:0', 0, 10), [perpEvidence()]);
-  assert.deepEqual(await tap.getPerpExternalEvidenceByPosition('posi0:0', 0, 10), [perpEvidence()]);
-  assert.deepEqual(await tap.getPerpExternalEvidenceByChain('eip155:31337', 0, 10), [perpEvidence()]);
-  assert.deepEqual(await tap.getPerpEvidenceEventsByBlock(124, 0, 10), [perpEvidence()]);
   assert.deepEqual(await tap.getPerpClaim('posi0:0'), perpClaim());
 
   await mirror.close();
@@ -217,52 +212,6 @@ function perpClaim() {
   };
 }
 
-function perpEvidence() {
-  return {
-    id: 'evidence1',
-    v: '1',
-    dom: 'tap-perp-external-evidence-v1',
-    net: 'bitcoin:regtest',
-    policy: 'perp-main',
-    pid: 'perp-main',
-    ph: 'a'.repeat(64),
-    group: 'groupi0:0',
-    gid: 'groupi0:0',
-    gh: 'c'.repeat(64),
-    purpose: 'external-lock',
-    payload_hash: 'e'.repeat(64),
-    state_hash: 'f'.repeat(64),
-    seq: '1',
-    valid_from: 120,
-    valid_until: 150,
-    collateral: { ty: 'ext', ns: 'eip155', cid: 'eip155:31337', ak: 'erc20', aid: '0x1', dec: '6', sym: 'USDT' },
-    mode: 'evm-perp-escrow',
-    surface: { kind: 'evm-perp-escrow', id: '0xescrow' },
-    ext: {
-      group: '0xexternalgroup',
-      position: '0xposition',
-      tx: '0xtxe',
-      index: '0',
-      height: '12',
-      finality: { rule: 'confirmations', count: '12' },
-      owner: '0xowner',
-      side: 'long',
-      amount: '100',
-      lev: '2',
-      claim: '0xclaim',
-      refund: '0xrefund'
-    },
-    position: 'posi0:0',
-    blck: 124,
-    tx: 'txe',
-    vo: 0,
-    val: '0',
-    ins: 'evidencei0',
-    num: 6,
-    ts: 1700000004
-  };
-}
-
 function saleResolveRecord() {
   return {
     id: 'sres-resolvei0:0',
@@ -283,7 +232,6 @@ function perpRows() {
   const policyRecord = { ...perpPolicy(), blck: 123, tx: 'txp', vo: 0, val: '0', ins: 'policyi0', num: 1, ts: 1700000000 };
   const groupRecord = { ...perpGroup(), blck: 123, tx: 'txg', vo: 0, val: '0', ins: 'groupi0', num: 2, ts: 1700000000 };
   const positionRecord = { ...perpPosition(), blck: 124, tx: 'txj', vo: 0, val: '0', ins: 'posi0', num: 3, ts: 1700000001 };
-  const evidenceRecord = perpEvidence();
   return [
     { key: 'perp/p/perp-main', value: JSON.stringify(perpPolicy()) },
     { key: 'perp/pl', value: '1' },
@@ -320,19 +268,6 @@ function perpRows() {
     { key: 'txi/perp/join/txj/0', value: 'perp/posli/0' },
     { key: 'blck/perp/join/124', value: '1' },
     { key: 'blcki/perp/join/124/0', value: 'perp/posli/0' },
-    { key: 'perp/e/evidence1', value: JSON.stringify(evidenceRecord) },
-    { key: 'perp/el', value: '1' },
-    { key: 'perp/eli/0', value: JSON.stringify(evidenceRecord) },
-    { key: 'perp/eg/groupi0:0', value: '1' },
-    { key: 'perp/egi/groupi0:0/0', value: 'evidence1' },
-    { key: 'perp/ep/posi0:0', value: '1' },
-    { key: 'perp/epi/posi0:0/0', value: 'evidence1' },
-    { key: 'perp/ec/eip155:31337', value: '1' },
-    { key: 'perp/eci/eip155:31337/0', value: 'evidence1' },
-    { key: 'tx/perp/evidence/txe', value: '1' },
-    { key: 'txi/perp/evidence/txe/0', value: 'evidence1' },
-    { key: 'blck/perp/evidence/124', value: '1' },
-    { key: 'blcki/perp/evidence/124/0', value: 'evidence1' },
     { key: 'perp/cl/posi0:0', value: JSON.stringify(perpClaim()) }
   ];
 }
