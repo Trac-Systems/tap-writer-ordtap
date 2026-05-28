@@ -423,7 +423,7 @@ function perpPolicy() {
       receiver: { tt: 'a', to: 'fee', share: '10000', rl: 'pf' },
       receivers: [{ tt: 'a', to: 'fee', share: '10000', rl: 'pf' }]
     },
-    bounty: { activate: '3000', liquidate: '0', settle: '3000' },
+    bounty: { liquidate: '0' },
     fallback: { type: 'last-valid-at-expiry-v1' }
   };
 }
