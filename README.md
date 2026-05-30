@@ -10,6 +10,7 @@ without knowing that the source was `ord-tap`.
 npm install
 ```
 
+Use Node 20.x for deployment. The current TAP stack uses Node 20.10.0.
 All Holepunch-related package versions are exact-pinned in `package.json`.
 
 ## Minimal Drop-In Run
@@ -118,6 +119,8 @@ Required variables are only:
 `TAP_WRITER_ORDTAP_NETWORK` is strongly recommended so the mirror refuses to
 start against the wrong chain. The other flags below are tuning/debug options,
 not required for a normal drop-in mirror.
+Do not commit real export tokens, local ecosystem configs, storage directories,
+socket files, or operator-specific paths.
 
 ## ord-tap Requirements
 
@@ -158,15 +161,18 @@ Useful flags:
 
 - `ORD_TAP_EXPORT_URL` accepts `unix:///absolute/export.sock`, `http+unix:///absolute/export.sock`, `npipe://./pipe/ord-tap-export-mainnet`, `tcp://127.0.0.1:39091`, or `http://127.0.0.1:5555`.
 - `ORD_TAP_EXPORT_PUBLIC_BIND=1` allows a non-loopback TCP export URL. Do not use this for production mirrors.
+- `ORD_TAP_EXPORT_TIMEOUT_MS=60000` controls export request timeout.
 - `TAP_WRITER_ORDTAP_DISABLE_SWARM=1` disables Hyperswarm publication for local tests.
 - `TAP_WRITER_ORDTAP_ONCE=1` copies a snapshot and exits.
 - `TAP_WRITER_ORDTAP_FORCE_SNAPSHOT=1` refuses to run if local state already has a `block` marker. Use a new storage path for a fresh snapshot.
+- `TAP_WRITER_ORDTAP_CORE_NAME=trac-tap` controls the Hypercore name inside the storage directory. Keep the default unless you intentionally know why it must differ.
 - `TAP_WRITER_ORDTAP_SNAPSHOT_LIMIT=25000` controls snapshot page size.
 - `TAP_WRITER_ORDTAP_SNAPSHOT_LIMIT_BYTES=33554432` controls snapshot page byte size.
 - `TAP_WRITER_ORDTAP_DELTA_LIMIT=50000` controls delta page size.
 - `TAP_WRITER_ORDTAP_DELTA_LIMIT_BYTES=33554432` controls delta page byte size.
 - `TAP_WRITER_ORDTAP_EMPTY_CATCHUP_LIMIT=1000` limits how many zero-delta blocks are advanced in one poll.
 - `TAP_WRITER_ORDTAP_START_BLOCK` controls the first block the mirror may publish from. The default is `779832` for `TAP_WRITER_ORDTAP_NETWORK=mainnet` and `0` for other networks.
+- `TAP_WRITER_ORDTAP_POLL_MS=5000` controls normal follow polling delay.
 - `TAP_WRITER_ORDTAP_RETRY_MS=5000` controls retry delay after transient export transport failures. Digest, coverage, reorg, and missing-delta errors still stop the mirror.
 - `TAP_WRITER_ORDTAP_PROGRESS_LOG_MS=60000` controls periodic progress logs. Set `0` to disable.
 - `TAP_WRITER_ORDTAP_VERIFY_TIP_STATE=1` enables full Hyperbee-vs-ord-tap state digest checks when the mirror reaches the source watermark. This is intentionally optional because it scans the mirrored keyspace.
